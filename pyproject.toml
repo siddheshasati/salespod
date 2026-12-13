@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 agents = [
-  "langgraph>=0.2,<1",
+  "langgraph>=0.2,<2",
 ]
 dev = [
   "httpx>=0.27,<1",
@@ -33,6 +33,7 @@ dev = [
 salespod-agent = "scripts.run_agent:main"
 salespod-api = "scripts.run_api:main"
 salespod-mcp = "salespod.interfaces.mcp.server:main"
+salespod-signals-mcp = "salespod.interfaces.mcp.signals_server:main"
 salespod-seed = "scripts.seed_database:main"
 salespod-migrate = "scripts.migrate_database:main"
 

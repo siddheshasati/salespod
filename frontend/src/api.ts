@@ -22,8 +22,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
 
   if (!response.ok) {
-    const error = (await response.json().catch(() => null)) as { message?: string } | null
-    throw new Error(error?.message ?? `Request failed (${response.status})`)
+    const error = (await response.json().catch(() => null)) as {
+      message?: string
+      detail?: string | Array<{ msg?: string }>
+    } | null
+    const detailMessage = Array.isArray(error?.detail)
+      ? error.detail
+          .map((item) => item?.msg)
+          .filter(Boolean)
+          .join('; ')
+      : error?.detail
+    throw new Error(error?.message ?? detailMessage ?? `Request failed (${response.status})`)
   }
 
   return response.json() as Promise<T>
@@ -35,6 +44,21 @@ export const api = {
   getAuditEvents: () => request<AuditEventSummary[]>('/api/audit/events?limit=100'),
   getSignals: (status?: string) =>
     request<SignalEventRecord[]>(`/api/signals?limit=50${status ? `&status=${encodeURIComponent(status)}` : ''}`),
+  simulateSignal: (eventType?: string, companyId?: string) =>
+    request<SignalEventRecord>('/api/signals/simulate', {
+      method: 'POST',
+      body: JSON.stringify({ event_type: eventType, company_id: companyId }),
+    }),
+  seedStreamCohort: () =>
+    request<SignalEventRecord[]>('/api/signals/stream/seed', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  runSignalPipeline: (signalId: string, autoApprove = false) =>
+    request<import('./types').SignalPipelineResult>(`/api/signals/${signalId}/pipeline`, {
+      method: 'POST',
+      body: JSON.stringify({ auto_approve: autoApprove }),
+    }),
   acknowledgeSignal: (signalId: string, note?: string) =>
     request<SignalEventRecord>(`/api/signals/${signalId}/acknowledge`, {
       method: 'POST',
@@ -48,10 +72,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ request: requestText, actor }),
     }),
-  decideApproval: (approvalId: string, decision: 'approved' | 'rejected', note: string) =>
+  decideApproval: (
+    approvalId: string,
+    decision: 'approved' | 'rejected',
+    note: string,
+    variantId?: string,
+  ) =>
     request<ApprovalRecord>(`/api/approvals/${approvalId}/decision`, {
       method: 'POST',
-      body: JSON.stringify({ decision, actor: 'manager', note: note || undefined }),
+      body: JSON.stringify({
+        decision,
+        actor: 'manager',
+        note: note || undefined,
+        variant_id: variantId || undefined,
+      }),
     }),
   updateStage: (
     dealId: string,

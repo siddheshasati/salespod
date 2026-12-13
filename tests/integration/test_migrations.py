@@ -46,6 +46,10 @@ def test_transcript_constraint_migration_is_reversible_on_sqlite(tmp_path: Path)
     assert "ix_call_transcripts_deal_id" not in {
         index["name"] for index in downgraded.get_indexes("call_transcripts")
     }
+    assert not any(
+        fk.get("name") == "fk_call_transcripts_deal_id_deals"
+        for fk in downgraded.get_foreign_keys("call_transcripts")
+    )
 
     command.upgrade(_alembic_config(database_url), "head")
     assert _revision(database_url) == HEAD
@@ -69,9 +73,12 @@ def test_migrate_database_upgrades_an_unversioned_legacy_database(tmp_path: Path
     migrate_database(database_url)
 
     with engine.connect() as connection:
-        assert connection.execute(
-            text("SELECT name FROM companies WHERE id = 'legacy-company'")
-        ).scalar_one() == "Legacy Co"
+        assert (
+            connection.execute(
+                text("SELECT name FROM companies WHERE id = 'legacy-company'")
+            ).scalar_one()
+            == "Legacy Co"
+        )
     assert _revision(database_url) == HEAD
     assert inspect(engine).has_table("approval_requests")
 
@@ -94,6 +101,9 @@ def test_migrate_database_stamps_an_existing_current_schema(tmp_path: Path) -> N
 
     assert _revision(database_url) == HEAD
     with engine.connect() as connection:
-        assert connection.execute(
-            text("SELECT name FROM companies WHERE id = 'current-company'")
-        ).scalar_one() == "Current Co"
+        assert (
+            connection.execute(
+                text("SELECT name FROM companies WHERE id = 'current-company'")
+            ).scalar_one()
+            == "Current Co"
+        )

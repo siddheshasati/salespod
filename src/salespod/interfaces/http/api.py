@@ -13,6 +13,8 @@ from salespod.agents.graph import build_graph
 from salespod.application.crm_service import CrmService
 from salespod.application.policy import PolicyEngine
 from salespod.application.signal_service import SignalService
+from salespod.application.signal_stream import SignalStreamService
+from salespod.application.signal_workflow import SignalWorkflowOrchestrator
 from salespod.config import Settings
 from salespod.domain.contracts import (
     GetDealResponse,
@@ -43,6 +45,8 @@ from .schemas import (
     PolicyEvaluationResponse,
     SignalAcknowledgeRequest,
     SignalEventRecord,
+    SignalPipelineRequest,
+    SignalSimulateRequest,
     StageChangeRequest,
 )
 
@@ -89,6 +93,14 @@ def _signals(request: Request) -> SignalService:
     return request.app.state.signals
 
 
+def _orchestrator(request: Request) -> SignalWorkflowOrchestrator:
+    return request.app.state.signal_orchestrator
+
+
+def _policy(request: Request) -> PolicyEngine:
+    return request.app.state.policy
+
+
 def create_app(
     service: CrmService | None = None,
     *,
@@ -130,6 +142,7 @@ def create_app(
     app.state.dashboard = DashboardRepository(session_factory)
     app.state.audit = AuditRepository(session_factory)
     app.state.signals = SignalService(session_factory)
+    app.state.signal_orchestrator = SignalWorkflowOrchestrator(session_factory)
     app.state.graph = graph
     app.state.policy = PolicyEngine()
 
@@ -215,8 +228,9 @@ def create_app(
     )
     def evaluate_policy(
         request: PolicyEvaluationRequest,
+        policy: Annotated[PolicyEngine, Depends(_policy)],
     ) -> PolicyEvaluationResponse:
-        decision = app.state.policy.evaluate(
+        decision = policy.evaluate(
             request.action,
             discount_percent=request.discount_percent,
             executive_outreach=request.executive_outreach,
@@ -306,6 +320,50 @@ def create_app(
         )
         return SignalEventRecord.model_validate(record.model_dump())
 
+    @app.post("/api/signals/simulate", response_model=SignalEventRecord, tags=["signals"])
+    def simulate_signal(
+        request: SignalSimulateRequest,
+        session_factory: Annotated[sessionmaker[Session], Depends(_session_factory)],
+        signal_service: Annotated[SignalService, Depends(_signals)],
+    ) -> SignalEventRecord:
+        with session_factory() as session:
+            with session.begin():
+                service = SignalStreamService(session)
+                sig = service.simulate_event(
+                    event_type=request.event_type,
+                    company_id=str(request.company_id) if request.company_id else None,
+                    actor=request.actor,
+                )
+                sig_id = UUID(sig.id)
+        record = signal_service.get_event(sig_id)
+        return SignalEventRecord.model_validate(record.model_dump())
+
+    @app.post("/api/signals/stream/seed", response_model=list[SignalEventRecord], tags=["signals"])
+    def seed_signal_stream(
+        session_factory: Annotated[sessionmaker[Session], Depends(_session_factory)],
+        signal_service: Annotated[SignalService, Depends(_signals)],
+    ) -> list[SignalEventRecord]:
+        with session_factory() as session:
+            with session.begin():
+                service = SignalStreamService(session)
+                events = service.seed_stream_cohort()
+                event_ids = [UUID(e.id) for e in events]
+        records = [signal_service.get_event(eid) for eid in event_ids]
+        return [SignalEventRecord.model_validate(r.model_dump()) for r in records]
+
+    @app.post("/api/signals/{signal_id}/pipeline", tags=["signals"])
+    def run_signal_pipeline(
+        signal_id: UUID,
+        request: SignalPipelineRequest,
+        orchestrator: Annotated[SignalWorkflowOrchestrator, Depends(_orchestrator)],
+    ) -> dict[str, Any]:
+        result = orchestrator.execute_pipeline(
+            signal_id=str(signal_id),
+            actor=request.actor,
+            auto_approve=request.auto_approve,
+        )
+        return result.model_dump(mode="json")
+
     @app.post("/api/deals/{deal_id}/stage", tags=["crm"])
     def update_deal_stage(
         stage: StageChangeRequest,
@@ -318,4 +376,7 @@ def create_app(
     return app
 
 
-app = create_app()
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        return create_app()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

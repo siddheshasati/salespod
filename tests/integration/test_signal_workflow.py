@@ -84,3 +84,61 @@ def test_signal_workflow_full_pipeline_with_approval_and_sandbox_dispatch(seeded
             select(AuditEvent).where(AuditEvent.event_type == "sandbox.email_sent")
         ).all()
         assert len(audits) > 0
+
+
+def test_signal_workflow_rerun_is_idempotent_and_preserves_processed_state(seeded_service) -> None:
+    session_factory = seeded_service.session_factory
+    with session_factory() as session:
+        with session.begin():
+            stream = SignalStreamService(session)
+            sig = stream.simulate_event(event_type="new_cto")
+            signal_id = sig.id
+
+    orchestrator = SignalWorkflowOrchestrator(session_factory)
+    first = orchestrator.execute_pipeline(signal_id=signal_id, auto_approve=True)
+    assert first.status == "completed"
+    assert first.sandbox_send is not None
+
+    # Re-running with auto_approve=False or True must not revert status or duplicate sends
+    rerun_false = orchestrator.execute_pipeline(signal_id=signal_id, auto_approve=False)
+    rerun_true = orchestrator.execute_pipeline(signal_id=signal_id, auto_approve=True)
+    assert rerun_false.status == "completed"
+    assert rerun_true.status == "completed"
+    assert rerun_false.sandbox_send is not None
+    assert rerun_false.sandbox_send.message_id == first.sandbox_send.message_id
+    assert rerun_true.sandbox_send is not None
+    assert rerun_true.sandbox_send.message_id == first.sandbox_send.message_id
+
+    with session_factory() as session:
+        updated_sig = session.get(SignalEvent, signal_id)
+        assert updated_sig is not None
+        assert updated_sig.status == "processed"
+        audits = session.scalars(
+            select(AuditEvent).where(AuditEvent.event_type == "sandbox.email_sent")
+        ).all()
+        assert len(audits) == 1
+
+
+def test_signal_compliance_check_flags_non_compliant_draft(seeded_service) -> None:
+    from salespod.application.signal_workflow import EmailVariant
+    from salespod.infrastructure.db.models import Company
+
+    orchestrator = SignalWorkflowOrchestrator(seeded_service.session_factory)
+    with seeded_service.session_factory() as session:
+        company = session.scalars(select(Company).limit(1)).first()
+        assert company is not None
+
+    bad_variant = EmailVariant(
+        variant_id="bad",
+        name="Bad Draft",
+        angle="Spam",
+        target_persona="Exec",
+        subject="URGENT: Final Notice",
+        body="Buy now without any opt out.",
+        call_to_action="Reply",
+    )
+    result = orchestrator._evaluate_compliance(bad_variant, company)
+    assert result.compliant is False
+    assert result.risk_score > 0.2
+    failed_rules = {c["rule"] for c in result.checks if c["status"] == "failed"}
+    assert {"truth_in_advertising", "sender_identity"} <= failed_rules

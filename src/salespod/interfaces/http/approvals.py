@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from salespod.domain.enums import ActivityType, SignalStatus
+from salespod.application.signal_workflow import SignalWorkflowOrchestrator
 from salespod.domain.errors import ConflictError, NotFoundError
 from salespod.infrastructure.db.models import (
     ApprovalRequest,
@@ -15,7 +14,6 @@ from salespod.infrastructure.db.models import (
     CallTranscript,
     Company,
     Deal,
-    Lead,
     SignalEvent,
 )
 from salespod.infrastructure.db.repositories import new_uuid
@@ -121,7 +119,12 @@ class ApprovalRepository:
                         approval.source_type == "signal_event"
                         and request.decision == ApprovalDecision.APPROVED
                     ):
-                        self._dispatch_signal_sandbox(session, approval, request.actor)
+                        self._dispatch_signal_sandbox(
+                            session,
+                            approval,
+                            request.actor,
+                            variant_id=request.variant_id,
+                        )
 
                 if approval.source_type == "signal_event":
                     row = session.execute(
@@ -143,77 +146,20 @@ class ApprovalRepository:
                 return self._record(*row)
 
     def _dispatch_signal_sandbox(
-        self, session: Session, approval: ApprovalRequest, actor: str
+        self,
+        session: Session,
+        approval: ApprovalRequest,
+        actor: str,
+        *,
+        variant_id: str | None = None,
     ) -> None:
-        signal = session.get(SignalEvent, approval.source_id)
-        if signal is None:
-            return
-
-        company = session.get(Company, approval.company_id)
-        payload = signal.payload_json or {}
-        variant_data: dict[str, Any] = payload.get("recommended_variant") or {
-            "subject": f"Strategic alignment with {company.name if company else 'company'}",
-            "body": f"Regarding recent milestones at {company.name if company else 'your team'}.",
-        }
-        committee_data: dict[str, Any] = payload.get("committee") or {}
-        econ: dict[str, Any] = committee_data.get("economic_buyer") or {}
-        target_name = econ.get("name") or "Executive"
-        target_email = econ.get("email") or (
-            f"lead@{company.domain}" if company else "lead@example.com"
+        orchestrator = SignalWorkflowOrchestrator(self.session_factory)
+        orchestrator.dispatch_in_session(
+            session,
+            approval,
+            actor=actor,
+            variant_id=variant_id,
         )
-
-        # 1. Find or create lead reference
-        lead = session.scalar(
-            select(Lead).where(Lead.company_id == approval.company_id).order_by(Lead.score.desc())
-        )
-
-        # 2. Append CRM Activity
-        now = datetime.now(UTC)
-        msg_id = f"sandbox-{new_uuid()[:8]}"
-        from salespod.infrastructure.db.models import Activity
-
-        session.add(
-            Activity(
-                id=new_uuid(),
-                company_id=approval.company_id,
-                deal_id=approval.deal_id,
-                lead_id=lead.id if lead else None,
-                activity_type=ActivityType.EMAIL.value,
-                body=(
-                    f"Approved signal-triggered outreach sent to {target_name} ({target_email}):\n"
-                    f"Subject: {variant_data.get('subject')}\n\n{variant_data.get('body')}"
-                ),
-                occurred_at=now,
-                actor=actor,
-                metadata_json={
-                    "sandbox": True,
-                    "message_id": msg_id,
-                    "signal_id": signal.id,
-                    "approval_id": approval.id,
-                },
-            )
-        )
-
-        # 3. Append Audit Event for Sandbox Dispatch
-        session.add(
-            AuditEvent(
-                id=new_uuid(),
-                event_type="sandbox.email_sent",
-                actor=actor,
-                entity_type="email_message",
-                entity_id=msg_id,
-                occurred_at=now,
-                payload_json={
-                    "signal_id": signal.id,
-                    "recipient": target_email,
-                    "subject": variant_data.get("subject"),
-                    "transport": "sandbox_smtp",
-                    "status": "delivered_to_sandbox",
-                },
-            )
-        )
-
-        signal.status = SignalStatus.PROCESSED.value
 
     def risk_counts(self) -> DashboardRiskCounts:
         records = self.list()
@@ -306,9 +252,11 @@ class ApprovalRepository:
         deal: Deal,
         company: Company,
     ) -> ApprovalRecord:
-        variant = (signal.payload_json or {}).get("recommended_variant") or {}
+        payload = signal.payload_json or {}
+        variant = payload.get("recommended_variant") or {}
         subject = variant.get("subject", "Strategic Outreach Proposal")
         summary = f"{signal.headline} | Outreach: {subject}"
+        sandbox_send = payload.get("sandbox_send")
         return ApprovalRecord(
             id=approval.id,
             risk_type=approval.risk_type,
@@ -331,4 +279,5 @@ class ApprovalRepository:
             decided_at=_utc(approval.decided_at) if approval.decided_at else None,
             decided_by=approval.decided_by,
             decision_note=approval.decision_note,
+            sandbox_send=sandbox_send if isinstance(sandbox_send, dict) else None,
         )

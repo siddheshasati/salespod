@@ -53,22 +53,56 @@ def test_pipeline_execution_and_approval_inbox_flow(seeded_service) -> None:
     assert signal_approval["status"] == "pending"
     assert signal_approval["risk_type"] == "signal_outreach_review"
 
-    # 4. Decide "approved" via approval inbox endpoint
+    # 4. Decide "approved" via approval inbox endpoint with explicit variant selection
     decide_res = client.post(
         f"/api/approvals/{approval_id}/decision",
         json={
             "decision": "approved",
             "actor": "demo_manager",
             "note": "Looks great, send outreach",
+            "variant_id": "variant_b_benchmark",
         },
     )
     assert decide_res.status_code == 200
     decided_data = decide_res.json()
     assert decided_data["status"] == "approved"
+    assert decided_data["sandbox_send"] is not None
+    assert decided_data["sandbox_send"]["subject"] == pipeline_data["email_variants"][1]["subject"]
 
-    # 5. Verify audit events log the sandbox send
+    # 5. Verify audit events log the sandbox send with the same message_id
     audit_res = client.get("/api/audit/events")
     assert audit_res.status_code == 200
     audits = audit_res.json()
-    event_types = {a["event_type"] for a in audits}
-    assert "sandbox.email_sent" in event_types
+    sandbox_audits = [a for a in audits if a["event_type"] == "sandbox.email_sent"]
+    assert sandbox_audits
+    assert sandbox_audits[0]["entity_id"] == decided_data["sandbox_send"]["message_id"]
+
+
+def test_new_cto_approval_targets_technical_buyer_not_economic_buyer(seeded_service) -> None:
+    app = create_app(seeded_service)
+    client = TestClient(app)
+
+    sim_res = client.post("/api/signals/simulate", json={"event_type": "new_cto"})
+    assert sim_res.status_code == 200
+    signal_id = sim_res.json()["id"]
+
+    pipeline_res = client.post(f"/api/signals/{signal_id}/pipeline", json={"auto_approve": False})
+    assert pipeline_res.status_code == 200
+    pipeline_data = pipeline_res.json()
+    committee = pipeline_data["buying_committee"]
+    tech_buyer = committee.get("technical_buyer")
+    econ_buyer = committee.get("economic_buyer")
+
+    decide_res = client.post(
+        f"/api/approvals/{pipeline_data['approval_id']}/decision",
+        json={"decision": "approved", "actor": "manager", "note": "Approved CTO outreach"},
+    )
+    assert decide_res.status_code == 200
+    sandbox_send = decide_res.json()["sandbox_send"]
+    assert sandbox_send is not None
+    if (
+        tech_buyer is not None
+        and econ_buyer is not None
+        and tech_buyer["email"] != econ_buyer["email"]
+    ):
+        assert tech_buyer["email"] in sandbox_send["recipient"]

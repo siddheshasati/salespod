@@ -90,7 +90,7 @@ const stageColors: Record<DealStage, string> = {
 const navItems: Array<{ id: View; label: string; icon: typeof LayoutDashboard; badge?: string }> = [
   { id: 'overview', label: 'Command center', icon: LayoutDashboard },
   { id: 'pipeline', label: 'Pipeline', icon: KanbanSquare },
-  { id: 'approvals', label: 'Approval inbox', icon: Inbox, badge: '5' },
+  { id: 'approvals', label: 'Approval inbox', icon: Inbox },
   { id: 'signals', label: 'Signal radar', icon: Radio, badge: 'live' },
   { id: 'audit', label: 'Audit log', icon: Activity },
 ]
@@ -210,11 +210,13 @@ function Sidebar({
   onNavigate,
   collapsed,
   onToggle,
+  pendingApprovals,
 }: {
   activeView: View
   onNavigate: (view: View) => void
   collapsed: boolean
   onToggle: () => void
+  pendingApprovals: number
 }) {
   return (
     <aside
@@ -232,6 +234,7 @@ function Sidebar({
           {navItems.map((item) => {
             const Icon = item.icon
             const active = activeView === item.id
+            const badgeText = item.id === 'approvals' ? (pendingApprovals > 0 ? String(pendingApprovals) : undefined) : item.badge
             return (
               <button
                 key={item.id}
@@ -243,9 +246,9 @@ function Sidebar({
               >
                 <Icon size={17} strokeWidth={active ? 2.2 : 1.8} />
                 {!collapsed && <span className="flex-1">{item.label}</span>}
-                {!collapsed && item.badge && (
-                  <span className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] ${active ? 'bg-white/15 text-white' : item.badge === 'live' ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
-                    {item.badge}
+                {!collapsed && badgeText && (
+                  <span className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] ${active ? 'bg-white/15 text-white' : badgeText === 'live' ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
+                    {badgeText}
                   </span>
                 )}
               </button>
@@ -472,6 +475,7 @@ function PipelineChart({ overview }: { overview: DashboardOverview }) {
 
 function StageBreakdown({ overview, onOpenPipeline }: { overview: DashboardOverview; onOpenPipeline: () => void }) {
   const max = Math.max(...overview.stage_summaries.map((stage) => stage.amount_minor), 1)
+  const riskCount = overview.risk_counts.by_type?.missing_economic_buyer ?? overview.risk_counts.pending
   return (
     <div className="card p-5 sm:p-6">
       <div className="flex items-start justify-between">
@@ -504,7 +508,11 @@ function StageBreakdown({ overview, onOpenPipeline }: { overview: DashboardOverv
           <AlertTriangle className="mt-0.5 shrink-0 text-amber-600" size={15} />
           <div>
             <p className="text-xs font-bold text-amber-900">Forecast watch</p>
-            <p className="mt-1 text-[11px] leading-relaxed text-amber-800/75">Five negotiation deals have evidence of an unconfirmed economic buyer.</p>
+            <p className="mt-1 text-[11px] leading-relaxed text-amber-800/75">
+              {overview.risk_counts.pending > 0
+                ? `${overview.risk_counts.pending} approval item(s) awaiting review (${riskCount} deal risk flag(s) tracked).`
+                : `${riskCount} negotiation deal(s) tracked with economic buyer evidence; all pending items reviewed.`}
+            </p>
           </div>
         </div>
       </div>
@@ -841,7 +849,7 @@ function SignalPipelineModal({
   pipeline: SignalPipelineResult | null
   loading: boolean
   onClose: () => void
-  onApproveAndSend: (approvalId: string) => Promise<void>
+  onApproveAndSend: (approvalId: string, variantId?: string) => Promise<void>
   busy: boolean
 }) {
   const [activeTab, setActiveTab] = useState<'variants' | 'committee' | 'research' | 'compliance'>('variants')
@@ -849,13 +857,15 @@ function SignalPipelineModal({
 
   if (!signal) return null
 
+  const compliancePassed = Boolean(pipeline?.compliance_check?.compliant)
+  const selectedVariant = pipeline?.email_variants?.[selectedVariantIdx] ?? pipeline?.recommended_variant
   const steps = [
     { title: 'Signal Event', sub: signal.event_type.replaceAll('_', ' '), done: true },
     { title: 'Account Research', sub: 'via signals-mcp', done: !!pipeline },
     { title: 'ICP Scoring', sub: 'Role weighted', done: !!pipeline },
     { title: 'Buying Committee', sub: 'Mapped', done: !!pipeline },
-    { title: 'Email Variants', sub: '3 Angles', done: !!pipeline },
-    { title: 'Compliance Check', sub: '100% Passed', done: !!pipeline?.compliance_check?.compliant },
+    { title: 'Email Variants', sub: `${pipeline?.email_variants.length ?? 3} Angles`, done: !!pipeline },
+    { title: 'Compliance Check', sub: pipeline ? (compliancePassed ? 'Cleared' : 'Needs Review') : 'Pending', done: compliancePassed },
     { title: 'Approval Inbox', sub: pipeline?.sandbox_send ? 'Approved' : 'Awaiting Review', done: !!pipeline },
     { title: 'Sandbox Send', sub: pipeline?.sandbox_send ? 'Delivered' : 'Pending Action', done: !!pipeline?.sandbox_send },
     { title: 'CRM Activity & Audit', sub: pipeline?.sandbox_send ? 'Recorded' : 'Pending Send', done: !!pipeline?.sandbox_send },
@@ -1045,15 +1055,19 @@ function SignalPipelineModal({
                 <div className="flex items-center gap-2 text-emerald-800">
                   <ShieldCheck size={18} />
                   <h4 className="text-sm font-bold">Policy & Compliance Clearance</h4>
-                  <span className="ml-auto rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">Risk Score: 0.04 (Low)</span>
+                  <span className="ml-auto rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                    Risk Score: {pipeline.compliance_check.risk_score.toFixed(2)} ({pipeline.compliance_check.compliant ? 'Low' : 'Elevated'})
+                  </span>
                 </div>
                 <p className="mt-2 text-xs text-slate-600">{pipeline.compliance_check.recommendation}</p>
                 <div className="mt-4 divide-y divide-emerald-100 border-t border-emerald-100">
                   {pipeline.compliance_check.checks.map((chk, i) => (
-                    <div key={i} className="flex items-center justify-between py-2.5 text-xs">
+                    <div key={i} className="flex items-center justify-between gap-3 py-2.5 text-xs">
                       <span className="font-semibold text-slate-700 capitalize">{chk.rule.replaceAll('_', ' ')}</span>
                       <span className="text-slate-500">{chk.detail}</span>
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-bold uppercase text-emerald-800">Pass</span>
+                      <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${chk.status === 'passed' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                        {chk.status === 'passed' ? 'Pass' : 'Fail'}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -1064,11 +1078,11 @@ function SignalPipelineModal({
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
               {pipeline.sandbox_send ? (
                 <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 border border-emerald-200">
-                  <CheckCircle2 size={16} /> Dispatched to Sandbox ({pipeline.sandbox_send.message_id}) · Activity & Audit Logged
+                  <CheckCircle2 size={16} /> Dispatched to {pipeline.sandbox_send.recipient} ({pipeline.sandbox_send.message_id}) · Activity & Audit Logged
                 </div>
               ) : pipeline.approval_id ? (
                 <button
-                  onClick={() => onApproveAndSend(pipeline.approval_id!)}
+                  onClick={() => onApproveAndSend(pipeline.approval_id!, selectedVariant?.variant_id)}
                   disabled={busy}
                   className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-50"
                 >
@@ -1129,7 +1143,7 @@ function SignalRadar({
             <option value="funding_round">Funding Round</option>
             <option value="new_cto">New CTO</option>
             <option value="layoffs">Layoffs / Restructure</option>
-            <option value="tech_stack">Tech Stack Change</option>
+            <option value="tech_stack_change">Tech Stack Change</option>
             <option value="leadership_change">Leadership Change</option>
           </select>
           <button
@@ -1250,14 +1264,23 @@ function AuditLog({ events }: { events: AuditEventSummary[] }) {
   )
 }
 
-function MobileNav({ activeView, onNavigate }: { activeView: View; onNavigate: (view: View) => void }) {
+function MobileNav({
+  activeView,
+  onNavigate,
+  pendingApprovals,
+}: {
+  activeView: View
+  onNavigate: (view: View) => void
+  pendingApprovals: number
+}) {
   return (
     <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white/95 px-2 py-2 shadow-[0_-8px_30px_rgba(23,33,43,0.08)] backdrop-blur-xl lg:hidden">
       <div className="mx-auto flex max-w-md items-center justify-around">
         {navItems.map((item) => {
           const Icon = item.icon
           const active = activeView === item.id
-          return <button key={item.id} onClick={() => onNavigate(item.id)} className={`relative flex min-w-[66px] flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[9px] font-bold ${active ? 'text-coral' : 'text-slate-400'}`}><Icon size={17} /><span>{item.label.split(' ')[0]}</span>{item.badge && <span className="absolute right-1 top-0.5 h-1.5 w-1.5 rounded-full bg-coral" />}</button>
+          const showDot = item.id === 'approvals' ? pendingApprovals > 0 : Boolean(item.badge)
+          return <button key={item.id} onClick={() => onNavigate(item.id)} className={`relative flex min-w-[66px] flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[9px] font-bold ${active ? 'text-coral' : 'text-slate-400'}`}><Icon size={17} /><span>{item.label.split(' ')[0]}</span>{showDot && <span className="absolute right-1 top-0.5 h-1.5 w-1.5 rounded-full bg-coral" />}</button>
         })}
       </div>
     </div>
@@ -1455,15 +1478,14 @@ export default function App() {
     try {
       const result = await api.runSignalPipeline(signal.id)
       setActivePipelineResult(result)
-      setSignals((current) =>
-        current.map((s) => (s.id === signal.id ? { ...s, status: 'processed' } : s))
-      )
-      const [refreshedApprovals, refreshedOverview] = await Promise.all([
+      const [refreshedApprovals, refreshedOverview, refreshedSignals] = await Promise.all([
         api.getApprovals(),
         api.getOverview(),
+        api.getSignals(),
       ])
       setApprovals(refreshedApprovals)
       setOverview(refreshedOverview)
+      setSignals(refreshedSignals)
       setAuditEvents(refreshedOverview.recent_audit_events)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Failed to execute signal pipeline.')
@@ -1472,14 +1494,15 @@ export default function App() {
     }
   }
 
-  const handleApproveAndSendSandbox = async (approvalId: string) => {
+  const handleApproveAndSendSandbox = async (approvalId: string, variantId?: string) => {
     setPipelineBusy(true)
     setError(null)
     try {
       const decided = await api.decideApproval(
         approvalId,
         'approved',
-        'Approved from Signal Pipeline Modal & auto-dispatched to sandbox.'
+        'Approved from Signal Pipeline Modal & auto-dispatched to sandbox.',
+        variantId,
       )
       setApprovals((current) => current.map((item) => (item.id === decided.id ? decided : item)))
       const [refreshedOverview, refreshedSignals] = await Promise.all([
@@ -1490,17 +1513,10 @@ export default function App() {
       setSignals(refreshedSignals)
       setAuditEvents(refreshedOverview.recent_audit_events)
 
-      if (activePipelineResult) {
+      if (activePipelineResult && decided.sandbox_send) {
         setActivePipelineResult({
           ...activePipelineResult,
-          sandbox_send: {
-            status: 'sent',
-            recipient: activePipelineResult.buying_committee.economic_buyer?.email || 'contact@target.com',
-            subject: activePipelineResult.email_variants[0]?.subject || 'Partnership Inquiry',
-            message_id: `sandbox-${Date.now().toString(36)}`,
-            sent_at: new Date().toISOString(),
-            sandbox_transport: 'mock_smtp_sandbox',
-          },
+          sandbox_send: decided.sandbox_send,
         })
       }
     } catch (cause) {
@@ -1591,7 +1607,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
-      <Sidebar activeView={activeView} onNavigate={handleNavigate} collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)} />
+      <Sidebar activeView={activeView} onNavigate={handleNavigate} collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)} pendingApprovals={overview?.risk_counts.pending ?? 0} />
       {mobileOpen && <div className="fixed inset-0 z-40 bg-ink/20 lg:hidden" onClick={() => setMobileOpen(false)}><div className="h-full w-[270px] bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}><div className="mb-8 flex items-center justify-between"><Logo /><button onClick={() => setMobileOpen(false)} className="icon-button"><X size={18} /></button></div><nav className="space-y-1.5">{navItems.map((item) => { const Icon = item.icon; return <button key={item.id} onClick={() => handleNavigate(item.id)} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold ${activeView === item.id ? 'bg-ink text-white' : 'text-slate-500'}`}><Icon size={17} />{item.label}</button> })}</nav></div></div>}
       <main className={`min-h-screen transition-all duration-300 ${collapsed ? 'lg:pl-[82px]' : 'lg:pl-[254px]'}`}>
         <TopBar onMobileMenu={() => setMobileOpen(true)} onRefresh={() => void loadWorkspace()} refreshing={refreshing} search={headerSearch} onSearchChange={setHeaderSearch} onSearch={handleSearch} />
@@ -1604,7 +1620,7 @@ export default function App() {
           {loading ? <div className="space-y-5"><div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">{[1, 2, 3, 4].map((item) => <div key={item} className="h-[145px] animate-pulse rounded-[20px] bg-white" />)}</div><div className="grid gap-5 xl:grid-cols-[1.35fr_0.65fr]"><div className="h-[360px] animate-pulse rounded-[20px] bg-white" /><div className="h-[360px] animate-pulse rounded-[20px] bg-white" /></div></div> : content}
         </div>
       </main>
-      <MobileNav activeView={activeView} onNavigate={handleNavigate} />
+      <MobileNav activeView={activeView} onNavigate={handleNavigate} pendingApprovals={overview?.risk_counts.pending ?? 0} />
       {(selectedApproval || dealLoading) && <DealDrawer deal={selectedDeal} approval={selectedApproval} loading={dealLoading} onClose={() => { setSelectedApproval(null); setSelectedDeal(null) }} onStageUpdate={handleStageUpdate} />}
       {activePipelineSignal && (
         <SignalPipelineModal

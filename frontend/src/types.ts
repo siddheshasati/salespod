@@ -79,6 +79,7 @@ export interface ApprovalRecord {
   decided_at?: string | null
   decided_by?: string | null
   decision_note?: string | null
+  sandbox_send?: SignalPipelineResult['sandbox_send']
 }
 
 export interface LeadSummary {

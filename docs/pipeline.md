@@ -85,11 +85,11 @@ Before an email is surfaced for approval, it is evaluated by an automated 5-gate
 
 ```python
 compliance_checks = [
-    {"rule": "opt_out_clarity", "status": "pass", "detail": "Contains direct one-click unsubscribe statement."},
-    {"rule": "can_spam_attribution", "status": "pass", "detail": "Includes verifiable corporate physical entity."},
-    {"rule": "truthful_subject_line", "status": "pass", "detail": "Subject line accurately represents body content without deceptive urgency."},
-    {"rule": "verified_recipient_persona", "status": "pass", "detail": "Recipient verified against company corporate domain."},
-    {"rule": "professional_non_coercive_tone", "status": "pass", "detail": "Tone conforms to enterprise standards; no artificial pressure tactics."},
+    {"rule": "opt_out_notice", "status": "passed", "detail": "Compliant footer with simple opt-out instruction present."},
+    {"rule": "truth_in_advertising", "status": "passed", "detail": "Subject line matches message intent; no deceptive hooks."},
+    {"rule": "sender_identity", "status": "passed", "detail": "Valid corporate identity and registered pod sender footer verified."},
+    {"rule": "tone_and_safety", "status": "passed", "detail": "Professional, respectful tone adhering to commercial email standards."},
+    {"rule": "data_privacy", "status": "passed", "detail": "Recipient corporate domain matches target account; public signals only."},
 ]
 ```
 - **Risk Score:** Calculated aggregated risk index (typically `< 0.05` for cleared variants).
@@ -110,13 +110,13 @@ compliance_checks = [
 ---
 
 ### Stage 8: Sandbox Mock Send
-- **Transport:** Isolated mock SMTP delivery transport (`mock_smtp_sandbox`).
+- **Transport:** Isolated mock SMTP delivery transport (`MockSMTP/SalesPod-Sandbox-v1`).
 - **Telemetry Generated:**
-  - `message_id`: Unique delivery trace identifier (`sandbox-<timestamp>-<hash>`).
-  - `recipient`: Verified contact email address.
+  - `message_id`: Unique delivery trace identifier (`sandbox-msg-<hash>`).
+  - `recipient`: Verified contact name and email address.
   - `subject`: Rendered email subject line.
   - `sent_at`: ISO 8601 UTC timestamp.
-  - `status`: `"sent"` (mock delivered).
+  - `status`: `"delivered_to_sandbox"` (mock delivered).
 
 ---
 
@@ -166,7 +166,7 @@ Content-Type: application/json
 ```json
 {
   "signal_id": "sig-92f8a1...",
-  "status": "ready_for_review",
+  "status": "ready_for_approval",
   "account_research": {
     "company_name": "Apex Security Systems",
     "domain": "apexsec.io",
@@ -186,7 +186,7 @@ Content-Type: application/json
     "risk_score": 0.04,
     "checks": [ ... ]
   },
-  "approval_id": "appr-8109...",
+  "approval_id": "outreach-sig-92f8a1...",
   "sandbox_send": null
 }
 ```

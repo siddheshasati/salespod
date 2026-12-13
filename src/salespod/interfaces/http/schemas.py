@@ -88,12 +88,14 @@ class ApprovalRecord(ApiModel):
     decided_at: datetime | None = None
     decided_by: str | None = None
     decision_note: str | None = None
+    sandbox_send: dict[str, Any] | None = None
 
 
 class ApprovalDecisionRequest(ApiModel):
     decision: ApprovalDecision
     actor: str = Field(min_length=1, max_length=120)
     note: str | None = Field(default=None, min_length=1, max_length=500)
+    variant_id: str | None = Field(default=None, max_length=80)
 
 
 class PolicyEvaluationRequest(ApiModel):

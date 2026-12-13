@@ -79,7 +79,8 @@ src/salespod/
     db/
       models.py                     SQLAlchemy ORM models
       session.py                    Database session lifecycle & connection factory
-      seed.py                       Deterministic fixture generation
+    seed/
+      generator.py                  Deterministic fixture generation
   interfaces/
     http/
       api.py                        FastAPI routes for dashboard, signals, and agent copilot
@@ -143,11 +144,11 @@ The autonomous signal pipeline orchestrator (`SignalWorkflowOrchestrator`) conne
 
 The database layer utilizes SQLAlchemy models managed by Alembic migrations:
 
-- `companies`: Target accounts (name, domain, industry, size, annual revenue).
+- `companies`: Target accounts (name, domain, industry, employee_band, region).
 - `leads`: Prospect contacts (name, email, title, fit score, status).
 - `deals`: Opportunities with integer minor-unit amounts, probability weights, stages, and integer versions (`version` column for OCC).
 - `activities`: Timestamped notes, calls, emails, and meetings with structured metadata.
-- `stage_changes`: Immutable log of deal stage transitions with reason notes and actor IDs.
+- `deal_stage_history`: Immutable log of deal stage transitions with reason notes and actor IDs.
 - `signal_events`: Corporate market triggers with source metadata, relevance scores, and review status.
 - `approval_requests`: Human-in-the-loop review queue for deal risk interventions and outbound sales approvals.
 - `audit_events`: Append-only cryptographic trace of all system actions, approvals, and mutations.

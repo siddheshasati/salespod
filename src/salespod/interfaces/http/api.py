@@ -93,6 +93,14 @@ def _signals(request: Request) -> SignalService:
     return request.app.state.signals
 
 
+def _orchestrator(request: Request) -> SignalWorkflowOrchestrator:
+    return request.app.state.signal_orchestrator
+
+
+def _policy(request: Request) -> PolicyEngine:
+    return request.app.state.policy
+
+
 def create_app(
     service: CrmService | None = None,
     *,
@@ -134,6 +142,7 @@ def create_app(
     app.state.dashboard = DashboardRepository(session_factory)
     app.state.audit = AuditRepository(session_factory)
     app.state.signals = SignalService(session_factory)
+    app.state.signal_orchestrator = SignalWorkflowOrchestrator(session_factory)
     app.state.graph = graph
     app.state.policy = PolicyEngine()
 
@@ -219,8 +228,9 @@ def create_app(
     )
     def evaluate_policy(
         request: PolicyEvaluationRequest,
+        policy: Annotated[PolicyEngine, Depends(_policy)],
     ) -> PolicyEvaluationResponse:
-        decision = app.state.policy.evaluate(
+        decision = policy.evaluate(
             request.action,
             discount_percent=request.discount_percent,
             executive_outreach=request.executive_outreach,
@@ -314,6 +324,7 @@ def create_app(
     def simulate_signal(
         request: SignalSimulateRequest,
         session_factory: Annotated[sessionmaker[Session], Depends(_session_factory)],
+        signal_service: Annotated[SignalService, Depends(_signals)],
     ) -> SignalEventRecord:
         with session_factory() as session:
             with session.begin():
@@ -324,20 +335,19 @@ def create_app(
                     actor=request.actor,
                 )
                 sig_id = UUID(sig.id)
-        signal_service = SignalService(session_factory)
         record = signal_service.get_event(sig_id)
         return SignalEventRecord.model_validate(record.model_dump())
 
     @app.post("/api/signals/stream/seed", response_model=list[SignalEventRecord], tags=["signals"])
     def seed_signal_stream(
         session_factory: Annotated[sessionmaker[Session], Depends(_session_factory)],
+        signal_service: Annotated[SignalService, Depends(_signals)],
     ) -> list[SignalEventRecord]:
         with session_factory() as session:
             with session.begin():
                 service = SignalStreamService(session)
                 events = service.seed_stream_cohort()
                 event_ids = [UUID(e.id) for e in events]
-        signal_service = SignalService(session_factory)
         records = [signal_service.get_event(eid) for eid in event_ids]
         return [SignalEventRecord.model_validate(r.model_dump()) for r in records]
 
@@ -345,9 +355,8 @@ def create_app(
     def run_signal_pipeline(
         signal_id: UUID,
         request: SignalPipelineRequest,
-        session_factory: Annotated[sessionmaker[Session], Depends(_session_factory)],
+        orchestrator: Annotated[SignalWorkflowOrchestrator, Depends(_orchestrator)],
     ) -> dict[str, Any]:
-        orchestrator = SignalWorkflowOrchestrator(session_factory)
         result = orchestrator.execute_pipeline(
             signal_id=str(signal_id),
             actor=request.actor,
@@ -367,4 +376,7 @@ def create_app(
     return app
 
 
-app = create_app()
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        return create_app()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

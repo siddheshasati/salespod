@@ -151,18 +151,14 @@ class SignalWorkflowOrchestrator:
                 committee = self._map_buying_committee(leads, signal.event_type)
 
                 # Step 5: Personalized Email Variants
-                target_lead = (
-                    committee.economic_buyer
-                    if signal.event_type in ("funding_round", "leadership_change", "layoffs")
-                    else (
-                        committee.technical_buyer or committee.champion or committee.economic_buyer
-                    )
-                )
+                target_lead = self._select_target_lead(committee, signal.event_type)
                 variants = self._generate_email_variants(company, signal, target_lead)
                 recommended_variant = variants[0]
 
                 # Step 6: Compliance Check
-                compliance = self._evaluate_compliance(recommended_variant, company)
+                compliance = self._evaluate_compliance(
+                    recommended_variant, company, target=target_lead
+                )
 
                 # Step 7: Approval Inbox item
                 approval_id = f"outreach-{signal.id}"
@@ -183,15 +179,39 @@ class SignalWorkflowOrchestrator:
                     session.flush()
 
                 # Step 8 & 9 (Conditional on auto_approve or subsequent manual approval)
-                sandbox_result = None
-                activity_id = None
-                audit_id = None
+                sandbox_result: SandboxSendResult | None = None
+                activity_id: str | None = None
+                audit_id: str | None = None
+
+                if approval.status != "pending":
+                    existing_sandbox = (signal.payload_json or {}).get("sandbox_send")
+                    if isinstance(existing_sandbox, dict):
+                        sandbox_result = SandboxSendResult.model_validate(existing_sandbox)
+                    if approval.status == "approved":
+                        signal.status = SignalStatus.PROCESSED.value
+                    result_status = (
+                        "completed" if approval.status == "approved" else approval.status
+                    )
+                    return SignalWorkflowResult(
+                        signal_id=signal.id,
+                        status=result_status,
+                        account_research=research,
+                        buying_committee=committee,
+                        email_variants=variants,
+                        recommended_variant=recommended_variant,
+                        compliance_check=compliance,
+                        approval_id=approval_id,
+                        sandbox_send=sandbox_result,
+                        activity_id=activity_id,
+                        audit_event_id=audit_id,
+                    )
 
                 if auto_approve:
                     approval.status = "approved"
                     approval.decided_at = datetime.now(UTC)
                     approval.decided_by = actor
                     approval.decision_note = "Auto-approved via demo pipeline orchestration."
+                    approval.version += 1
 
                     sandbox_result, activity_id, audit_id = self._dispatch_sandbox_and_record(
                         session=session,
@@ -207,14 +227,19 @@ class SignalWorkflowOrchestrator:
                     signal.status = SignalStatus.ACKNOWLEDGED.value
 
                 # Persist workflow state in signal payload
-                signal.payload_json = {
-                    **signal.payload_json,
+                updated_payload: dict[str, Any] = {
+                    **(signal.payload_json or {}),
                     "pipeline_executed_at": datetime.now(UTC).isoformat(),
                     "committee": committee.model_dump(),
+                    "target_recipient": target_lead.model_dump() if target_lead else None,
+                    "email_variants": [variant.model_dump() for variant in variants],
                     "recommended_variant": recommended_variant.model_dump(),
                     "compliance": compliance.model_dump(),
                     "approval_id": approval_id,
                 }
+                if sandbox_result is not None:
+                    updated_payload["sandbox_send"] = sandbox_result.model_dump()
+                signal.payload_json = updated_payload
 
                 # Audit record for the pipeline run
                 pipeline_audit = AuditEvent(
@@ -250,11 +275,112 @@ class SignalWorkflowOrchestrator:
                     audit_event_id=audit_id or pipeline_audit.id,
                 )
 
+    @staticmethod
+    def _select_target_lead(
+        committee: BuyingCommittee, event_type: str
+    ) -> BuyingCommitteeMember | None:
+        if event_type in ("funding_round", "leadership_change", "layoffs"):
+            return committee.economic_buyer
+        return committee.technical_buyer or committee.champion or committee.economic_buyer
+
+    @staticmethod
+    def _resolve_recipient_from_payload(
+        pipeline_data: dict[str, Any],
+        event_type: str,
+        company: Company | None,
+    ) -> BuyingCommitteeMember | None:
+        target_data = pipeline_data.get("target_recipient")
+        if isinstance(target_data, dict) and target_data.get("email"):
+            return BuyingCommitteeMember.model_validate(target_data)
+
+        committee_data = pipeline_data.get("committee")
+        if isinstance(committee_data, dict):
+            committee = BuyingCommittee.model_validate(committee_data)
+            selected = SignalWorkflowOrchestrator._select_target_lead(committee, event_type)
+            if selected is not None:
+                return selected
+
+        if company is not None:
+            return BuyingCommitteeMember(
+                role_type="economic_buyer",
+                name="Executive Buyer",
+                title="VP",
+                email=f"executive@{company.domain}",
+                fit_score=90,
+                rationale="Domain fallback recipient.",
+            )
+        return None
+
+    @staticmethod
+    def _resolve_variant_from_payload(
+        pipeline_data: dict[str, Any],
+        company: Company | None,
+        variant_id: str | None = None,
+    ) -> EmailVariant:
+        if variant_id:
+            for item in pipeline_data.get("email_variants") or []:
+                if isinstance(item, dict) and item.get("variant_id") == variant_id:
+                    return EmailVariant.model_validate(item)
+
+        recommended = pipeline_data.get("recommended_variant")
+        if isinstance(recommended, dict):
+            return EmailVariant.model_validate(recommended)
+
+        comp_name = company.name if company else "company"
+        return EmailVariant(
+            variant_id="approved_variant",
+            name="Approved Variant",
+            angle="Direct Value",
+            target_persona="Executive",
+            subject=f"Strategic alignment with {comp_name}",
+            body=(
+                f"Congratulations on the recent milestone at {comp_name}.\n\n"
+                "---\nSales Pod · Reply 'unsubscribe' to opt out."
+            ),
+            call_to_action="Introductory alignment call",
+        )
+
+    def dispatch_in_session(
+        self,
+        session: Session,
+        approval: ApprovalRequest,
+        *,
+        actor: str = "manager",
+        variant_id: str | None = None,
+    ) -> SandboxSendResult | None:
+        """Dispatch approved signal outreach inside an existing database transaction."""
+        signal = session.get(SignalEvent, approval.source_id)
+        if signal is None:
+            return None
+
+        company = session.get(Company, approval.company_id)
+        deal = session.get(Deal, approval.deal_id)
+        pipeline_data = signal.payload_json or {}
+        variant = self._resolve_variant_from_payload(pipeline_data, company, variant_id=variant_id)
+        recipient = self._resolve_recipient_from_payload(pipeline_data, signal.event_type, company)
+
+        send_result, _activity_id, _audit_id = self._dispatch_sandbox_and_record(
+            session=session,
+            signal=signal,
+            company=company,
+            deal=deal,
+            recipient=recipient,
+            variant=variant,
+            actor=actor,
+        )
+        signal.payload_json = {
+            **pipeline_data,
+            "sandbox_send": send_result.model_dump(),
+        }
+        signal.status = SignalStatus.PROCESSED.value
+        return send_result
+
     def dispatch_approved_outreach(
         self,
         approval_id: str,
         actor: str = "manager",
         note: str | None = None,
+        variant_id: str | None = None,
     ) -> SandboxSendResult:
         """Executes sandbox send, CRM activity, and audit trail for an approved outreach."""
         with self.session_factory() as session:
@@ -262,61 +388,28 @@ class SignalWorkflowOrchestrator:
                 approval = session.get(ApprovalRequest, approval_id)
                 if approval is None:
                     raise NotFoundError(f"Approval request {approval_id} not found.")
-
-                signal = session.get(SignalEvent, approval.source_id)
-                if signal is None:
-                    raise NotFoundError(f"Signal {approval.source_id} for approval was not found.")
-
-                company = session.get(Company, approval.company_id)
-                deal = session.get(Deal, approval.deal_id)
-
-                comp_name = company.name if company else "company"
-                pipeline_data = signal.payload_json or {}
-                variant_data = pipeline_data.get("recommended_variant") or {
-                    "subject": f"Strategic alignment with {comp_name}",
-                    "body": f"Congratulations on the recent milestone at {comp_name}.",
-                }
-                variant = EmailVariant(
-                    variant_id="approved_variant",
-                    name="Approved Variant",
-                    angle="Direct Value",
-                    target_persona="Executive",
-                    subject=variant_data.get("subject", "Strategic partnership inquiry"),
-                    body=variant_data.get("body", "Body text"),
-                    call_to_action="Introductory alignment call",
-                )
-
-                committee_data = pipeline_data.get("committee") or {}
-                econ = committee_data.get("economic_buyer") or {}
-                recipient = None
-                if econ:
-                    recipient = BuyingCommitteeMember(
-                        role_type="economic_buyer",
-                        name=econ.get("name", "Executive Buyer"),
-                        title=econ.get("title", "VP"),
-                        email=econ.get(
-                            "email", f"executive@{company.domain if company else 'example.com'}"
-                        ),
-                        fit_score=95,
-                        rationale="Target buyer",
+                if approval.status != "pending":
+                    signal = session.get(SignalEvent, approval.source_id)
+                    existing = (
+                        (signal.payload_json or {}).get("sandbox_send") if signal else None
+                    )
+                    if isinstance(existing, dict):
+                        return SandboxSendResult.model_validate(existing)
+                    raise NotFoundError(
+                        f"Approval {approval_id} already has status {approval.status}."
                     )
 
-                send_result, activity_id, audit_id = self._dispatch_sandbox_and_record(
-                    session=session,
-                    signal=signal,
-                    company=company,
-                    deal=deal,
-                    recipient=recipient,
-                    variant=variant,
-                    actor=actor,
+                send_result = self.dispatch_in_session(
+                    session, approval, actor=actor, variant_id=variant_id
                 )
+                if send_result is None:
+                    raise NotFoundError(f"Signal {approval.source_id} for approval was not found.")
 
                 approval.status = "approved"
                 approval.decided_at = datetime.now(UTC)
                 approval.decided_by = actor
                 approval.decision_note = note or "Approved and dispatched via sandbox"
                 approval.version += 1
-                signal.status = SignalStatus.PROCESSED.value
                 return send_result
 
     def _conduct_account_research(
@@ -447,6 +540,10 @@ class SignalWorkflowOrchestrator:
         target_name = target.name.split()[0] if target else "there"
         target_title = target.title if target else "Leader"
         company_name = company.name
+        footer = (
+            "\n\n---\nSales Pod Revenue Intelligence · 548 Market St, San Francisco, CA\n"
+            "To opt out of future messages, reply 'unsubscribe'."
+        )
 
         variant_1 = EmailVariant(
             variant_id="variant_a_trigger",
@@ -461,6 +558,7 @@ class SignalWorkflowOrchestrator:
                 "and predictable deal progression become critical. We help revenue leaders "
                 "automate deal risk detection and commit governance inside CRM.\n\n"
                 "Open to a 10-minute briefing on how peer companies navigate this phase?"
+                f"{footer}"
             ),
             call_to_action="10-minute executive briefing",
         )
@@ -478,6 +576,7 @@ class SignalWorkflowOrchestrator:
                 "Sales Pod acts as an autonomous guardrail on your pipeline, surfacing stalled "
                 "opportunities and drafting evidence-backed interventions before month-end.\n\n"
                 f"Could I share the 1-page benchmark report we prepared for {company_name}?"
+                f"{footer}"
             ),
             call_to_action="Share 1-page benchmark brief",
         )
@@ -496,6 +595,7 @@ class SignalWorkflowOrchestrator:
                 "We connect natively via FastMCP and bidirectional sync in under 15 minutes, "
                 "with human-in-the-loop approval controls on every mutation.\n\n"
                 "Would you be open to seeing the integration architecture diagram?"
+                f"{footer}"
             ),
             call_to_action="View integration architecture",
         )
@@ -503,42 +603,88 @@ class SignalWorkflowOrchestrator:
         return [variant_1, variant_2, variant_3]
 
     def _evaluate_compliance(
-        self, variant: EmailVariant, company: Company
+        self,
+        variant: EmailVariant,
+        company: Company,
+        target: BuyingCommitteeMember | None = None,
     ) -> ComplianceCheckResult:
+        body_lower = variant.body.lower()
+        subject_lower = variant.subject.lower()
+
+        has_opt_out = any(
+            token in body_lower for token in ("unsubscribe", "opt out", "opt-out")
+        )
+        truthful_subject = bool(variant.subject.strip()) and not any(
+            spam in subject_lower for spam in ("urgent:", "final notice", "act now", "100% free")
+        )
+        has_sender_identity = "sales pod" in body_lower or "salespod" in body_lower
+        safe_tone = bool(variant.body.strip()) and not any(
+            term in body_lower for term in ("last chance", "act immediately", "guaranteed win")
+        )
+        valid_recipient_domain = (
+            target is None or target.email.lower().endswith(f"@{company.domain.lower()}")
+        )
+
         checks = [
             {
                 "rule": "opt_out_notice",
-                "status": "passed",
-                "detail": "Compliant footer with simple one-click opt out present.",
+                "status": "passed" if has_opt_out else "failed",
+                "detail": (
+                    "Compliant footer with simple opt-out instruction present."
+                    if has_opt_out
+                    else "Missing opt-out or unsubscribe notice in email body."
+                ),
             },
             {
                 "rule": "truth_in_advertising",
-                "status": "passed",
-                "detail": "Subject line matches message intent; no deceptive hooks.",
+                "status": "passed" if truthful_subject else "failed",
+                "detail": (
+                    "Subject line matches message intent; no deceptive hooks."
+                    if truthful_subject
+                    else "Subject line failed anti-deception check."
+                ),
             },
             {
                 "rule": "sender_identity",
-                "status": "passed",
-                "detail": "Valid corporate identity and registered pod agent header verified.",
+                "status": "passed" if has_sender_identity else "failed",
+                "detail": (
+                    "Valid corporate identity and registered pod sender footer verified."
+                    if has_sender_identity
+                    else "Missing corporate sender identity in footer."
+                ),
             },
             {
                 "rule": "tone_and_safety",
-                "status": "passed",
-                "detail": "Professional, respectful tone adhering to commercial email standards.",
+                "status": "passed" if safe_tone else "failed",
+                "detail": (
+                    "Professional, respectful tone adhering to commercial email standards."
+                    if safe_tone
+                    else "Coercive or prohibited language detected in body."
+                ),
             },
             {
                 "rule": "data_privacy",
-                "status": "passed",
-                "detail": "No unauthorized PII exposed; only public corporate signals referenced.",
+                "status": "passed" if valid_recipient_domain else "failed",
+                "detail": (
+                    "Recipient corporate domain matches target account; public signals only."
+                    if valid_recipient_domain
+                    else "Recipient email domain does not match target company domain."
+                ),
             },
         ]
+        failed_count = sum(1 for item in checks if item["status"] != "passed")
+        compliant = failed_count == 0
+        risk_score = round(0.04 + (0.24 * failed_count), 2)
+        recommendation = (
+            "Message meets all policy requirements and is cleared for human approval."
+            if compliant
+            else f"{failed_count} compliance rule(s) failed; manager revision required before send."
+        )
         return ComplianceCheckResult(
-            compliant=True,
-            risk_score=0.04,
+            compliant=compliant,
+            risk_score=risk_score,
             checks=checks,
-            recommendation=(
-                "Message meets all policy requirements and is cleared for human approval."
-            ),
+            recommendation=recommendation,
         )
 
     def _dispatch_sandbox_and_record(

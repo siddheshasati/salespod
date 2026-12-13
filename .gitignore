@@ -74,6 +74,9 @@ tokens.json
 data/generated/
 scripts/data/
 
+# Local/private business requirement and scope documents
+documents/
+
 # Keep the committed deterministic evaluation manifest visible.
 !data/ground_truth.json
 !data/.gitkeep

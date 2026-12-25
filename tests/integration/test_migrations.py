@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, inspect, text
 from salespod.infrastructure.db.session import migrate_database
 
 ROOT = Path(__file__).resolve().parents[2]
-HEAD = "0004_signal_events"
+HEAD = "0005_agent_conversations"
 
 
 def _alembic_config(database_url: str) -> Config:

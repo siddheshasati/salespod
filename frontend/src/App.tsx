@@ -43,6 +43,7 @@ import {
   Play,
   Layers,
   SendHorizontal,
+  Upload,
 } from 'lucide-react'
 import {
   Bar,
@@ -56,8 +57,10 @@ import {
 import { api } from './api'
 import type {
   ActivitySummary,
+  AgentAskResponse,
   ApprovalRecord,
   AuditEventSummary,
+  CrmIngestResponse,
   DashboardOverview,
   DealResponse,
   DealStage,
@@ -65,6 +68,7 @@ import type {
   SignalEventRecord,
   SignalEventType,
   SignalPipelineResult,
+  TranscriptIngestResponse,
 } from './types'
 
 type View = 'overview' | 'pipeline' | 'approvals' | 'signals' | 'audit'
@@ -677,47 +681,325 @@ function LeadSearch({
   )
 }
 
+interface ChatMessage {
+  role: 'assistant' | 'user'
+  text: string
+  guardrail?: AgentAskResponse['guardrail']
+  referencedEntities?: AgentAskResponse['referenced_entities']
+}
+
 function SupervisorPanel({
   messages,
   input,
   onInput,
   onSuggestion,
   onSubmit,
+  onReset,
+  onInspectDeal,
+  pendingAction,
+  suggestions,
   loading,
 }: {
-  messages: Array<{ role: 'assistant' | 'user'; text: string }>
+  messages: ChatMessage[]
   input: string
   onInput: (value: string) => void
   onSuggestion: (value: string) => void
   onSubmit: (event: FormEvent) => void
+  onReset: () => void
+  onInspectDeal: (dealId: string) => void
+  pendingAction: AgentAskResponse['pending_action']
+  suggestions: string[]
   loading: boolean
 }) {
-  const suggestions = ['Why will we miss Q4?', 'Show current pipeline', 'Find leads at example.com']
   return (
     <div className="relative overflow-hidden rounded-[20px] bg-ink p-5 text-white shadow-[0_18px_40px_rgba(23,33,43,0.18)] sm:p-6">
       <div className="absolute -right-10 -top-14 h-44 w-44 rounded-full bg-coral/20 blur-3xl" />
       <div className="relative flex items-start justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-orange-200"><Bot size={20} /></div>
-          <div><p className="eyebrow text-slate-400">Supervisor console</p><h2 className="mt-1 text-[17px] font-bold tracking-[-0.02em]">Ask the pod</h2></div>
+          <div>
+            <p className="eyebrow text-slate-400">Conversational copilot</p>
+            <h2 className="mt-1 text-[17px] font-bold tracking-[-0.02em]">Ask the pod</h2>
+          </div>
         </div>
-        <span className="flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-[9px] font-bold uppercase tracking-[0.1em] text-emerald-300"><span className="h-1.5 w-1.5 rounded-full bg-emerald-300 pulse-soft" /> online</span>
+        <div className="flex items-center gap-2">
+          <span title="PII masking & prompt-injection guardrails active" className="flex items-center gap-1 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-[9px] font-bold uppercase tracking-[0.08em] text-emerald-300">
+            <ShieldCheck size={11} /> Guarded
+          </span>
+          <button type="button" onClick={onReset} className="rounded-full border border-white/10 px-2 py-1 text-[9px] font-bold uppercase tracking-[0.08em] text-slate-300 transition hover:border-white/25 hover:text-white">
+            New chat
+          </button>
+        </div>
       </div>
-      <div className="scrollbar-thin relative mt-6 max-h-[218px] space-y-3 overflow-y-auto pr-1">
+      <div className="scrollbar-thin relative mt-5 max-h-[240px] space-y-3 overflow-y-auto pr-1">
         {messages.map((message, index) => (
-          <div key={`${message.role}-${index}`} className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-            <div className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-[11px] leading-relaxed ${message.role === 'user' ? 'rounded-br-md bg-coral text-white' : 'rounded-bl-md bg-white/10 text-slate-200'}`}>{message.text}</div>
+          <div key={`${message.role}-${index}`} className="space-y-1.5">
+            <div className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div className={`max-w-[88%] whitespace-pre-line rounded-2xl px-3.5 py-2.5 text-[11px] leading-relaxed ${message.role === 'user' ? 'rounded-br-md bg-coral text-white' : message.guardrail?.blocked ? 'rounded-bl-md border border-rose-400/30 bg-rose-500/15 text-rose-100' : 'rounded-bl-md bg-white/10 text-slate-200'}`}>
+                {message.text}
+                {message.guardrail && ((message.guardrail.input_pii_redacted ?? 0) > 0 || (message.guardrail.output_high_risk_redacted ?? 0) > 0 || message.guardrail.blocked) && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-1.5 text-[9px] font-semibold">
+                    {message.guardrail.blocked && <span className="flex items-center gap-1 text-rose-300"><ShieldAlert size={10} /> Guardrail blocked</span>}
+                    {((message.guardrail.input_pii_redacted ?? 0) > 0 || (message.guardrail.output_high_risk_redacted ?? 0) > 0) && (
+                      <span className="flex items-center gap-1 text-amber-200">
+                        <ShieldCheck size={10} /> PII masked ({(message.guardrail.input_pii_redacted ?? 0) + (message.guardrail.output_high_risk_redacted ?? 0)})
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+            {message.referencedEntities && message.referencedEntities.length > 0 && (
+              <div className="flex flex-wrap gap-1 pl-1">
+                {message.referencedEntities.map((entity) => (
+                  <button
+                    key={entity.id}
+                    type="button"
+                    onClick={() => onInspectDeal(entity.id)}
+                    className="flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[9px] font-semibold text-orange-200 transition hover:bg-white/15"
+                  >
+                    <ExternalLink size={9} /> {entity.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ))}
         {loading && <div className="flex justify-start"><div className="rounded-2xl rounded-bl-md bg-white/10 px-3.5 py-2.5"><Loader2 size={14} className="animate-spin text-slate-300" /></div></div>}
       </div>
-      <div className="relative mt-5 flex flex-wrap gap-1.5">
-        {suggestions.map((suggestion) => <button key={suggestion} onClick={() => onSuggestion(suggestion)} className="rounded-full border border-white/10 px-2.5 py-1.5 text-[9px] font-semibold text-slate-300 transition hover:border-white/25 hover:text-white">{suggestion}</button>)}
+      {pendingAction && (
+        <div className="relative mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-[11px] text-amber-100">
+          <p className="font-bold text-amber-200">Pending confirmation</p>
+          <p className="mt-1 text-slate-200">{pendingAction.summary}</p>
+          <div className="mt-2.5 flex gap-2">
+            <button type="button" disabled={loading} onClick={() => onSuggestion('confirm')} className="rounded-lg bg-emerald-500 px-3 py-1 text-[10px] font-bold text-white transition hover:bg-emerald-600 disabled:opacity-50">
+              Confirm
+            </button>
+            <button type="button" disabled={loading} onClick={() => onSuggestion('cancel')} className="rounded-lg border border-white/20 px-3 py-1 text-[10px] font-bold text-slate-200 transition hover:bg-white/10 disabled:opacity-50">
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="relative mt-4 flex flex-wrap gap-1.5">
+        {suggestions.map((suggestion) => <button key={suggestion} type="button" onClick={() => onSuggestion(suggestion)} className="rounded-full border border-white/10 px-2.5 py-1.5 text-[9px] font-semibold text-slate-300 transition hover:border-white/25 hover:text-white">{suggestion}</button>)}
       </div>
-      <form onSubmit={onSubmit} className="relative mt-4 flex items-center gap-2 rounded-xl border border-white/10 bg-white/10 p-1.5 focus-within:border-white/25">
-        <input value={input} onChange={(event) => onInput(event.target.value)} placeholder="Ask about your revenue..." className="min-w-0 flex-1 bg-transparent px-2 text-xs text-white outline-none placeholder:text-slate-500" />
+      <form onSubmit={onSubmit} className="relative mt-3 flex items-center gap-2 rounded-xl border border-white/10 bg-white/10 p-1.5 focus-within:border-white/25">
+        <input value={input} onChange={(event) => onInput(event.target.value)} placeholder="Ask by company/deal name, or log a note..." className="min-w-0 flex-1 bg-transparent px-2 text-xs text-white outline-none placeholder:text-slate-500" />
         <button disabled={!input.trim() || loading} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-coral text-white transition hover:bg-[#dc6244] disabled:cursor-not-allowed disabled:opacity-50"><Send size={14} /></button>
       </form>
+    </div>
+  )
+}
+
+function IngestDataModal({
+  onClose,
+  onIngested,
+}: {
+  onClose: () => void
+  onIngested: () => Promise<void>
+}) {
+  const [tab, setTab] = useState<'csv' | 'transcript' | 'signal'>('csv')
+  const [csvText, setCsvText] = useState('')
+  const [transcriptText, setTranscriptText] = useState('')
+  const [companyQuery, setCompanyQuery] = useState('')
+  const [sigCompany, setSigCompany] = useState('')
+  const [sigEventType, setSigEventType] = useState('funding_round')
+  const [sigHeadline, setSigHeadline] = useState('')
+  const [sigSummary, setSigSummary] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [resultNote, setResultNote] = useState<string | null>(null)
+  const [ingestError, setIngestError] = useState<string | null>(null)
+
+  const loadSample = () => {
+    setIngestError(null)
+    setResultNote(null)
+    if (tab === 'csv') {
+      setCsvText(
+        'Company Name,Domain,Industry,Lead Name,Title,Work Email,Deal Name,Stage,Deal Value,Close Date,Owner\n' +
+        'Vanguard Cloud AI,vanguardcloud.ai,Enterprise AI,Priya Nair,CTO,priya@vanguardcloud.ai,Vanguard Cloud Platform,Negotiation,$145k,2026-12-15,Alex Rivera\n' +
+        'Helios Biotech,heliosbio.io,Healthcare,Marcus Chen,VP Engineering,mchen@heliosbio.io,Helios Data Governance,Proposal,$88000,2026-12-20,Jordan Lee',
+      )
+    } else if (tab === 'transcript') {
+      setCompanyQuery('Vanguard Cloud AI')
+      setTranscriptText(
+        'WEBVTT\n\n00:00:01.000 --> 00:00:08.000\n<v Alex Rivera>Thanks Priya for joining to review security and pricing.</v>\n' +
+        '00:00:09.000 --> 00:00:18.000\n<v Priya Nair>We like the architecture, though we have not met the economic buyer CFO yet. Next step: send SOC2 report by Friday.</v>',
+      )
+    } else {
+      setSigCompany('Vanguard Cloud AI')
+      setSigEventType('new_cto')
+      setSigHeadline('Vanguard Cloud AI appoints new Chief Technology Officer to modernize RevOps stack')
+      setSigSummary('Leadership transition signals immediate Q4 consolidation across CRM and analytics tooling.')
+    }
+  }
+
+  const handleFileUpload = async (file: File | undefined) => {
+    if (!file) return
+    setBusy(true)
+    setIngestError(null)
+    setResultNote(null)
+    try {
+      const res: CrmIngestResponse = await api.uploadCrmFile(file)
+      setResultNote(
+        `Processed ${res.rows_processed} row(s): +${res.companies_created} companies, +${res.leads_created} leads, +${res.deals_created} deals. PII redacted: ${res.pii_redactions}, injections neutralized: ${res.injection_flags}.`,
+      )
+      await onIngested()
+    } catch (cause) {
+      setIngestError(cause instanceof Error ? cause.message : 'File upload failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setIngestError(null)
+    setResultNote(null)
+    try {
+      if (tab === 'csv') {
+        const res: CrmIngestResponse = await api.ingestCrmCsv(csvText)
+        setResultNote(
+          `Processed ${res.rows_processed} row(s): +${res.companies_created} companies, +${res.leads_created} leads, +${res.deals_created} deals. PII redacted: ${res.pii_redactions}, injections neutralized: ${res.injection_flags}.`,
+        )
+      } else if (tab === 'transcript') {
+        const res: TranscriptIngestResponse = await api.ingestTranscript({
+          transcript_text: transcriptText,
+          company_query: companyQuery || undefined,
+        })
+        setResultNote(
+          `Ingested transcript for ${res.company_name} (${res.transcript_id.slice(0, 8)}). PII redacted: ${res.pii_redactions}, suspicious directives: ${res.injection_suspicious ? res.injection_rules.join(', ') : 'none'}.`,
+        )
+      } else {
+        const res = await api.ingestSignalWebhook({
+          company_name: sigCompany || undefined,
+          event_type: sigEventType,
+          headline: sigHeadline,
+          summary: sigSummary,
+        })
+        setResultNote(`Ingested signal "${res.headline}" for ${res.company_name}.`)
+      }
+      await onIngested()
+    } catch (cause) {
+      setIngestError(cause instanceof Error ? cause.message : 'Ingestion failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/30 p-4 backdrop-blur-[2px]" onClick={onClose}>
+      <div className="w-full max-w-2xl rounded-[22px] border border-slate-200 bg-white p-6 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="eyebrow text-coral">Realistic data ingestion</p>
+            <h2 className="mt-1 text-lg font-extrabold text-ink">Import CRM, transcripts, or live signals</h2>
+            <p className="mt-1 text-xs text-slate-500">All uploads are automatically deduplicated, scrubbed for high-risk PII, and scanned for prompt injections.</p>
+          </div>
+          <button type="button" onClick={onClose} className="icon-button"><X size={16} /></button>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+          <div className="flex gap-2">
+            {([['csv', 'CRM CSV / Upload'], ['transcript', 'Call Transcript (.txt/.vtt)'], ['signal', 'Signal Webhook']] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => { setTab(id); setResultNote(null); setIngestError(null) }}
+                className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${tab === id ? 'bg-ink text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={loadSample} className="rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-coral hover:bg-orange-50">
+            Load realistic sample
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+          {tab === 'csv' && (
+            <>
+              <div className="flex items-center justify-between rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                <span>Upload a `.csv` or `.json` CRM export</span>
+                <input type="file" accept=".csv,.json" onChange={(e) => void handleFileUpload(e.target.files?.[0])} className="text-[11px]" />
+              </div>
+              <textarea
+                rows={7}
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+                placeholder="Or paste CSV rows here (Company Name, Domain, Lead Name, Work Email, Deal Name, Stage, Deal Value)..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-ink outline-none focus:border-coral"
+              />
+            </>
+          )}
+          {tab === 'transcript' && (
+            <>
+              <input
+                value={companyQuery}
+                onChange={(e) => setCompanyQuery(e.target.value)}
+                placeholder="Company or deal name (e.g., Vanguard Cloud AI)"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-ink outline-none focus:border-coral"
+              />
+              <textarea
+                rows={7}
+                value={transcriptText}
+                onChange={(e) => setTranscriptText(e.target.value)}
+                placeholder="Paste raw call notes or WebVTT (.vtt) transcript..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-ink outline-none focus:border-coral"
+              />
+            </>
+          )}
+          {tab === 'signal' && (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <input
+                  value={sigCompany}
+                  onChange={(e) => setSigCompany(e.target.value)}
+                  placeholder="Company name (e.g., Vanguard Cloud AI)"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-ink outline-none focus:border-coral"
+                />
+                <select
+                  value={sigEventType}
+                  onChange={(e) => setSigEventType(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-ink outline-none focus:border-coral"
+                >
+                  <option value="funding_round">Funding round</option>
+                  <option value="new_cto">New CTO</option>
+                  <option value="executive_change">Executive change</option>
+                  <option value="tech_stack_change">Tech stack change</option>
+                  <option value="competitor_mention">Competitor mention</option>
+                  <option value="expansion">Expansion</option>
+                </select>
+              </div>
+              <input
+                value={sigHeadline}
+                onChange={(e) => setSigHeadline(e.target.value)}
+                placeholder="Signal headline"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-ink outline-none focus:border-coral"
+              />
+              <textarea
+                rows={4}
+                value={sigSummary}
+                onChange={(e) => setSigSummary(e.target.value)}
+                placeholder="Signal summary / context..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-ink outline-none focus:border-coral"
+              />
+            </>
+          )}
+
+          {ingestError && <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{ingestError}</div>}
+          {resultNote && <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{resultNote}</div>}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="secondary-button px-4 py-2 text-xs">Close</button>
+            <button type="submit" disabled={busy} className="primary-button px-4 py-2 text-xs">
+              {busy ? 'Ingesting...' : 'Run guarded ingest'}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   )
 }
@@ -1287,8 +1569,15 @@ function MobileNav({
   )
 }
 
-const emptyMessages: Array<{ role: 'assistant' | 'user'; text: string }> = [
-  { role: 'assistant', text: 'I’m watching the pipeline. Ask me to surface risk, find a lead, or explain a forecast number.' },
+const defaultSuggestions = [
+  'Why will we miss Q4?',
+  'Show deals in negotiation',
+  'Pending approvals',
+  'Show recent signals',
+]
+
+const emptyMessages: ChatMessage[] = [
+  { role: 'assistant', text: 'I’m your conversational Sales Pod copilot. Ask by company or deal name, inspect call transcripts, or request guarded updates—no UUIDs needed.' },
 ]
 
 export default function App() {
@@ -1318,7 +1607,11 @@ export default function App() {
   const [headerSearch, setHeaderSearch] = useState('')
   const [agentInput, setAgentInput] = useState('')
   const [agentLoading, setAgentLoading] = useState(false)
-  const [agentMessages, setAgentMessages] = useState(emptyMessages)
+  const [agentMessages, setAgentMessages] = useState<ChatMessage[]>(emptyMessages)
+  const [agentSessionId, setAgentSessionId] = useState<string | undefined>(undefined)
+  const [agentPendingAction, setAgentPendingAction] = useState<AgentAskResponse['pending_action']>(null)
+  const [agentSuggestions, setAgentSuggestions] = useState<string[]>(defaultSuggestions)
+  const [ingestOpen, setIngestOpen] = useState(false)
 
   const loadWorkspace = useCallback(async (initial = false) => {
     if (initial) setLoading(true)
@@ -1537,12 +1830,48 @@ export default function App() {
     setAgentMessages((current) => [...current, { role: 'user', text: prompt }])
     setAgentLoading(true)
     try {
-      const result = await api.askAgent(prompt)
-      setAgentMessages((current) => [...current, { role: 'assistant', text: result.response || result.errors[0] || 'No response was produced.' }])
+      const result = await api.askAgent(prompt, agentSessionId)
+      if (result.session_id) setAgentSessionId(result.session_id)
+      setAgentPendingAction(result.pending_action ?? null)
+      if (result.suggested_followups && result.suggested_followups.length > 0) {
+        setAgentSuggestions(result.suggested_followups)
+      }
+      setAgentMessages((current) => [
+        ...current,
+        {
+          role: 'assistant',
+          text: result.response || result.errors[0] || 'No response was produced.',
+          guardrail: result.guardrail,
+          referencedEntities: result.referenced_entities,
+        },
+      ])
+      if (result.tool_name && ['update_stage', 'log_activity', 'decide_approval', 'run_signal_pipeline'].includes(result.tool_name) && !result.pending_action) {
+        await loadWorkspace()
+      }
     } catch (cause) {
       setAgentMessages((current) => [...current, { role: 'assistant', text: cause instanceof Error ? cause.message : 'The supervisor is unavailable.' }])
     } finally {
       setAgentLoading(false)
+    }
+  }
+
+  const handleResetChat = () => {
+    setAgentSessionId(undefined)
+    setAgentPendingAction(null)
+    setAgentSuggestions(defaultSuggestions)
+    setAgentMessages(emptyMessages)
+  }
+
+  const handleInspectDealById = async (dealId: string) => {
+    setDealLoading(true)
+    setError(null)
+    try {
+      setSelectedApproval(approvals.find((item) => item.deal_id === dealId) ?? null)
+      setSelectedDeal(await api.getDeal(dealId))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to load deal details.')
+    } finally {
+      setDealLoading(false)
     }
   }
 
@@ -1579,9 +1908,9 @@ export default function App() {
       {(activeView === 'overview' || activeView === 'approvals') && (
         <div className="mt-5 grid gap-5 xl:grid-cols-[1.35fr_0.65fr]"><ApprovalInbox approvals={approvals} busyId={approvalBusy} onSelect={handleSelectApproval} onDecision={handleDecision} onReviewQueue={() => handleNavigate('approvals')} /><ActivityFeed activities={overview.recent_activities} onOpenAudit={() => handleNavigate('audit')} /></div>
       )}
-      {activeView === 'overview' && <div className="mt-5 grid gap-5 xl:grid-cols-[1.35fr_0.65fr]"><LeadSearch leads={leads} query={leadQuery} onQueryChange={setLeadQuery} onSubmit={handleLeadSearch} loading={leadSearchLoading} /><SupervisorPanel messages={agentMessages} input={agentInput} onInput={setAgentInput} onSuggestion={handleSuggestion} onSubmit={handleAskAgent} loading={agentLoading} /></div>}
+      {activeView === 'overview' && <div className="mt-5 grid gap-5 xl:grid-cols-[1.35fr_0.65fr]"><LeadSearch leads={leads} query={leadQuery} onQueryChange={setLeadQuery} onSubmit={handleLeadSearch} loading={leadSearchLoading} /><SupervisorPanel messages={agentMessages} input={agentInput} onInput={setAgentInput} onSuggestion={handleSuggestion} onSubmit={handleAskAgent} onReset={handleResetChat} onInspectDeal={(id) => void handleInspectDealById(id)} pendingAction={agentPendingAction} suggestions={agentSuggestions} loading={agentLoading} /></div>}
       {activeView === 'pipeline' && <div className="mt-5"><LeadSearch leads={leads} query={leadQuery} onQueryChange={setLeadQuery} onSubmit={handleLeadSearch} loading={leadSearchLoading} /></div>}
-      {activeView === 'approvals' && <div className="mt-5"><SupervisorPanel messages={agentMessages} input={agentInput} onInput={setAgentInput} onSuggestion={handleSuggestion} onSubmit={handleAskAgent} loading={agentLoading} /></div>}
+      {activeView === 'approvals' && <div className="mt-5"><SupervisorPanel messages={agentMessages} input={agentInput} onInput={setAgentInput} onSuggestion={handleSuggestion} onSubmit={handleAskAgent} onReset={handleResetChat} onInspectDeal={(id) => void handleInspectDealById(id)} pendingAction={agentPendingAction} suggestions={agentSuggestions} loading={agentLoading} /></div>}
       {activeView === 'signals' && (
         <>
           <SignalRadar
@@ -1614,7 +1943,7 @@ export default function App() {
         <div className="mx-auto max-w-[1480px] px-5 pb-28 pt-7 md:px-8 md:pt-9 lg:px-10 lg:pb-12">
           <div className="mb-7 flex flex-wrap items-end justify-between gap-5">
             <div><p className="eyebrow text-coral">{pageCopy.eyebrow}</p><h1 className="mt-2 text-[28px] font-extrabold tracking-[-0.055em] text-ink sm:text-[34px]">{pageCopy.title}</h1><p className="mt-2 max-w-2xl text-sm text-slate-500">{pageCopy.subtitle}</p></div>
-            <div className="flex items-center gap-2"><span className="hidden items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-[10px] font-bold text-emerald-700 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500 pulse-soft" /> Pod live</span><button onClick={() => void loadWorkspace()} className="secondary-button px-3 py-2 text-[11px]"><RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} /> Sync CRM</button></div>
+            <div className="flex items-center gap-2"><span className="hidden items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-[10px] font-bold text-emerald-700 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500 pulse-soft" /> Pod live</span><button type="button" onClick={() => setIngestOpen(true)} className="secondary-button px-3 py-2 text-[11px]"><Upload size={13} /> Import data</button><button onClick={() => void loadWorkspace()} className="secondary-button px-3 py-2 text-[11px]"><RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} /> Sync CRM</button></div>
           </div>
           {error && <div className="mb-5 flex items-center gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700"><AlertTriangle size={16} /><span className="flex-1">{error}</span><button onClick={() => setError(null)}><X size={15} /></button></div>}
           {loading ? <div className="space-y-5"><div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">{[1, 2, 3, 4].map((item) => <div key={item} className="h-[145px] animate-pulse rounded-[20px] bg-white" />)}</div><div className="grid gap-5 xl:grid-cols-[1.35fr_0.65fr]"><div className="h-[360px] animate-pulse rounded-[20px] bg-white" /><div className="h-[360px] animate-pulse rounded-[20px] bg-white" /></div></div> : content}
@@ -1622,6 +1951,7 @@ export default function App() {
       </main>
       <MobileNav activeView={activeView} onNavigate={handleNavigate} pendingApprovals={overview?.risk_counts.pending ?? 0} />
       {(selectedApproval || dealLoading) && <DealDrawer deal={selectedDeal} approval={selectedApproval} loading={dealLoading} onClose={() => { setSelectedApproval(null); setSelectedDeal(null) }} onStageUpdate={handleStageUpdate} />}
+      {ingestOpen && <IngestDataModal onClose={() => setIngestOpen(false)} onIngested={async () => { await loadWorkspace() }} />}
       {activePipelineSignal && (
         <SignalPipelineModal
           signal={activePipelineSignal}

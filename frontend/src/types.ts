@@ -142,12 +142,60 @@ export interface SearchLeadsResponse {
 export interface AgentAskResponse {
   request: string
   actor: string
+  session_id: string
   trace_id: string
   intent: string | null
   tool_name: string | null
   response: string
+  pending_action?: {
+    intent?: string
+    tool_name: string
+    tool_args: Record<string, unknown>
+    summary: string
+  } | null
+  referenced_entities?: Array<{
+    kind: string
+    id: string
+    label: string
+  }>
+  suggested_followups?: string[]
+  guardrail?: {
+    blocked?: boolean
+    matched_rules?: string[]
+    input_pii_redacted?: number
+    input_pii_kinds?: string[]
+    output_high_risk_redacted?: number
+  }
   observations: Array<Record<string, unknown>>
   errors: string[]
+}
+
+export interface CrmIngestResponse {
+  companies_created: number
+  companies_updated: number
+  leads_created: number
+  leads_updated: number
+  deals_created: number
+  deals_updated: number
+  rows_processed: number
+  rows_skipped: number
+  pii_redactions: number
+  injection_flags: number
+  warnings: string[]
+  errors: string[]
+}
+
+export interface TranscriptIngestResponse {
+  transcript_id: string
+  company_id: string
+  company_name: string
+  lead_id: string
+  deal_id?: string | null
+  summary: string
+  next_steps: string
+  pii_redactions: number
+  injection_suspicious: boolean
+  injection_rules: string[]
 }
 
 export interface UpdateStageResponse {

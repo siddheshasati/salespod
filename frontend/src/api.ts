@@ -2,11 +2,13 @@ import type {
   AgentAskResponse,
   ApprovalRecord,
   AuditEventSummary,
+  CrmIngestResponse,
   DashboardOverview,
   DealResponse,
   DealStage,
   SearchLeadsResponse,
   SignalEventRecord,
+  TranscriptIngestResponse,
   UpdateStageResponse,
 } from './types'
 
@@ -67,10 +69,56 @@ export const api = {
   getDeal: (dealId: string) => request<DealResponse>(`/api/deals/${dealId}`),
   searchLeads: (query: string) =>
     request<SearchLeadsResponse>(`/api/leads?query=${encodeURIComponent(query)}&limit=8`),
-  askAgent: (requestText: string, actor = 'manager') =>
+  askAgent: (requestText: string, sessionId?: string, actor = 'manager') =>
     request<AgentAskResponse>('/api/agent/ask', {
       method: 'POST',
-      body: JSON.stringify({ request: requestText, actor }),
+      body: JSON.stringify({
+        request: requestText,
+        actor,
+        session_id: sessionId || undefined,
+      }),
+    }),
+  ingestCrmCsv: (csvText: string, sourceName = 'ui_csv_paste') =>
+    request<CrmIngestResponse>('/api/ingest/crm/csv', {
+      method: 'POST',
+      body: JSON.stringify({ csv_text: csvText, actor: 'manager', source_name: sourceName }),
+    }),
+  uploadCrmFile: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('actor', 'manager')
+    const response = await fetch(`${API_BASE}/api/ingest/crm/upload`, {
+      method: 'POST',
+      body: form,
+    })
+    if (!response.ok) {
+      const err = (await response.json().catch(() => null)) as { message?: string } | null
+      throw new Error(err?.message ?? `Upload failed (${response.status})`)
+    }
+    return response.json() as Promise<CrmIngestResponse>
+  },
+  ingestTranscript: (payload: {
+    transcript_text: string
+    company_query?: string
+    deal_query?: string
+    lead_email?: string
+  }) =>
+    request<TranscriptIngestResponse>('/api/ingest/transcripts', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: 'manager' }),
+    }),
+  ingestSignalWebhook: (payload: {
+    company_name?: string
+    company_domain?: string
+    event_type: string
+    headline: string
+    summary: string
+    source?: string
+    relevance_score?: number
+  }) =>
+    request<SignalEventRecord>('/api/signals/webhook', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: 'webhook_ui' }),
     }),
   decideApproval: (
     approvalId: string,

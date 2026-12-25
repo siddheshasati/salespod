@@ -21,3 +21,7 @@ class ConflictError(SalesPodError):
 
 class DuplicateRequestError(SalesPodError):
     code = "DUPLICATE_REQUEST"
+
+
+class PolicyViolation(SalesPodError):
+    code = "POLICY_VIOLATION"

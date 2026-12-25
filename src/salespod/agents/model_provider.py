@@ -31,16 +31,60 @@ class OllamaProvider:
             return False
 
     def chat(self, prompt: str) -> str | None:
-        payload = {
+        return self.chat_messages([{"role": "user", "content": prompt}])
+
+    def chat_messages(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        system_prompt: str | None = None,
+        temperature: float = 0.2,
+    ) -> str | None:
+        full_messages: list[dict[str, Any]] = []
+        if system_prompt:
+            full_messages.append({"role": "system", "content": system_prompt})
+        full_messages.extend(messages)
+        payload: dict[str, Any] = {
             "model": self.chat_model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": full_messages,
             "stream": False,
+            "options": {"temperature": temperature},
         }
         result = self._post("/api/chat", payload)
         if not result:
             return None
         message = result.get("message")
         return message.get("content") if isinstance(message, dict) else None
+
+    def chat_json(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        system_prompt: str | None = None,
+    ) -> dict[str, Any] | None:
+        full_messages: list[dict[str, Any]] = []
+        if system_prompt:
+            full_messages.append({"role": "system", "content": system_prompt})
+        full_messages.extend(messages)
+        payload: dict[str, Any] = {
+            "model": self.chat_model,
+            "messages": full_messages,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.0},
+        }
+        result = self._post("/api/chat", payload)
+        if not result:
+            return None
+        message = result.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            return None
+        try:
+            parsed = json.loads(content)
+            return parsed if isinstance(parsed, dict) else None
+        except ValueError:
+            return None
 
     def embed(self, text: str) -> list[float] | None:
         # Ollama has used both /api/embeddings and /api/embed across releases.

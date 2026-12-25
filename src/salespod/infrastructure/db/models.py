@@ -211,3 +211,36 @@ class SignalEvent(Base):
     suggested_action: Mapped[str] = mapped_column(Text, nullable=False)
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AgentSession(Base):
+    __tablename__ = "agent_sessions"
+    __table_args__ = (Index("ix_agent_sessions_updated_at", "updated_at"),)
+
+    id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    actor: Mapped[str] = mapped_column(String(120), nullable=False, default="manager")
+    active_company_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    active_deal_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    active_lead_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    pending_action_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AgentTurn(Base):
+    __tablename__ = "agent_turns"
+    __table_args__ = (
+        Index("ix_agent_turns_session_id", "session_id"),
+        Index("ix_agent_turns_created_at", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(120), ForeignKey("agent_sessions.id"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    intent: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    tool_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    guardrail_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
